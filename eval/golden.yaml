@@ -1,0 +1,23 @@
+# Golden evaluation set — the regression baseline for answer quality.
+# Each item: a question + a reference ("ground truth") answer. `run_eval.py` runs the
+# agent on each question and scores answer quality with RAGAS (faithfulness +
+# answer relevancy) and ROUGE-L vs the reference, then prints a table.
+- id: scr-definition
+  question: "What is the Solvency Capital Requirement (SCR) under Solvency II?"
+  ground_truth: >
+    The SCR is the amount of own funds an insurer must hold to absorb significant
+    losses, calibrated to a 99.5% value-at-risk of own funds over a one-year horizon.
+
+- id: mifid-suitability
+  question: "What is the MiFID II suitability assessment?"
+  ground_truth: >
+    Under MiFID II, firms providing investment advice must assess a client's knowledge,
+    experience, financial situation and investment objectives to ensure recommendations
+    are suitable.
+
+- id: gdpr-dpo
+  question: "When must an organisation appoint a Data Protection Officer under GDPR?"
+  ground_truth: >
+    A DPO is mandatory when processing is carried out by a public authority, or the core
+    activities require regular and systematic large-scale monitoring, or large-scale
+    processing of special-category data.

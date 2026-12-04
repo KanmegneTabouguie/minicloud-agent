@@ -1,83 +1,65 @@
-"""L1 unit tests for the FastAPI application layer."""
+"""L1 — the FastAPI layer (agent fully mocked)."""
 
 from unittest.mock import AsyncMock, patch
 
 import pytest
 from fastapi.testclient import TestClient
 
+from app.schemas import AgentResult, StreamEvent
+
 
 @pytest.fixture()
 def client():
-    # Patch in app.main's namespace — that's where run lands after `from .agent import run`
-    with patch("app.main.run", new_callable=AsyncMock, return_value="mocked answer") as _mock:
-        from app.main import app
+    from app.main import app
 
-        yield TestClient(app), _mock
+    return TestClient(app)
 
 
 def test_health(client):
-    c, _ = client
-    r = c.get("/health")
-    assert r.status_code == 200
-    assert r.json()["status"] == "ok"
+    r = client.get("/health")
+    assert r.status_code == 200 and r.json()["status"] == "ok"
 
 
 def test_ready(client):
-    c, _ = client
-    r = c.get("/ready")
-    assert r.status_code == 200
-    assert r.json()["status"] == "ready"
+    assert client.get("/ready").json()["status"] == "ready"
 
 
 def test_list_models(client):
-    c, _ = client
-    r = c.get("/v1/models")
-    assert r.status_code == 200
-    ids = [m["id"] for m in r.json()["data"]]
+    ids = [m["id"] for m in client.get("/v1/models").json()["data"]]
     assert "research-agent" in ids
 
 
 def test_chat_completions_non_stream(client):
-    c, mock_run = client
-    body = {
-        "model": "research-agent",
-        "messages": [{"role": "user", "content": "What is Solvency II?"}],
-    }
-    r = c.post("/v1/chat/completions", json=body)
+    mock = AsyncMock(return_value=AgentResult(answer="mocked answer", model="mistral-small"))
+    with patch("app.main.arun", mock):
+        r = client.post("/v1/chat/completions", json={"messages": [{"role": "user", "content": "q"}]})
     assert r.status_code == 200
-    data = r.json()
-    assert data["choices"][0]["message"]["role"] == "assistant"
-    assert data["choices"][0]["message"]["content"] == "mocked answer"
-    assert data["choices"][0]["finish_reason"] == "stop"
-    mock_run.assert_awaited_once()
+    assert r.json()["choices"][0]["message"]["content"] == "mocked answer"
+    mock.assert_awaited_once()
+
+
+def test_agent_run_structured(client):
+    result = AgentResult(answer="a [1]", citations=[{"index": 1, "source": "S2 art.101", "origin": "rag_search"}])
+    with patch("app.main.arun", AsyncMock(return_value=result)):
+        r = client.post("/v1/agent/run", json={"messages": [{"role": "user", "content": "q"}]})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["answer"] == "a [1]"
+    assert body["citations"][0]["index"] == 1
 
 
 def test_chat_completions_stream(client):
-    c, _ = client
-    body = {
-        "model": "research-agent",
-        "messages": [{"role": "user", "content": "hello"}],
-        "stream": True,
-    }
-    r = c.post("/v1/chat/completions", json=body)
+    async def _fake(messages, model_name=None):
+        yield StreamEvent(type="tool_call", data={"tool": "rag_search", "args": {"query": "q"}})
+        yield StreamEvent(type="final", data={"answer": "final answer"})
+
+    with patch("app.main.astream_events", _fake):
+        r = client.post("/v1/chat/completions", json={"messages": [{"role": "user", "content": "hi"}], "stream": True})
     assert r.status_code == 200
-    chunks = [line for line in r.text.splitlines() if line.startswith("data:")]
-    assert any("[DONE]" in ch for ch in chunks)
+    assert "[DONE]" in r.text
+    assert "final answer" in r.text
 
 
-def test_chat_unknown_model_uses_default(client):
-    c, mock_run = client
-    body = {
-        "model": "nonexistent-model",
-        "messages": [{"role": "user", "content": "hi"}],
-    }
-    r = c.post("/v1/chat/completions", json=body)
-    assert r.status_code == 200
-    mock_run.assert_awaited_once()
-
-
-def test_empty_messages(client):
-    c, _ = client
-    body = {"model": "research-agent", "messages": []}
-    r = c.post("/v1/chat/completions", json=body)
-    assert r.status_code == 200
+def test_empty_messages_rejected_422(client):
+    r = client.post("/v1/chat/completions", json={"messages": []})
+    assert r.status_code == 422

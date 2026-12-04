@@ -1,0 +1,5 @@
+# Opt-in eval dependencies (heavy) — not needed to run the service or the unit suite.
+ragas>=0.2,<0.3
+datasets>=2.0
+pandas>=2.0
+pyyaml>=6.0

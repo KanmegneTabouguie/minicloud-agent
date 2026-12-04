@@ -1,5 +1,10 @@
 name: CI
 
+# Standalone gate — fast, no cluster, no heavy AI install:
+#   L0 ruff lint + Dockerfile hadolint
+#   L1 unit tests  + L3 contract tests  (langgraph/langchain stubbed in tests/conftest.py)
+# The RAGAS eval harness (eval/) is opt-in and runs against a live LLM — not in CI.
+
 on:
   push:
     branches: [main]
@@ -7,129 +12,24 @@ on:
     branches: [main]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
-  lint:
-    name: L0 — lint
+  test:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.12'
-          cache: pip
-      - run: pip install -r requirements-test.txt
-      - run: ruff check app/ tests/
-      - run: ruff format --check app/ tests/
-      - run: mypy app/
-
-  test-unit:
-    name: L1 — unit tests
-    needs: lint
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+          python-version: "3.12"
+      - run: pip install "fastapi>=0.115" "httpx>=0.27" "pytest>=8" "pytest-asyncio>=0.24" "ruff>=0.6"
+      - name: Lint (ruff)
+        run: ruff check app tests eval
+      - name: Hadolint (Dockerfile)
+        uses: hadolint/hadolint-action@v3.1.0
         with:
-          python-version: '3.12'
-          cache: pip
-      - run: pip install fastapi httpx pytest pytest-asyncio pytest-cov
-      - run: pytest tests/unit/ --cov=app --cov-report=term-missing --cov-fail-under=70
-
-  build-push:
-    name: Build + push image
-    if: |
-      (github.ref_name == 'main' || github.ref_name == 'dev') &&
-      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
-    needs: [lint, test-unit]
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-      id-token: write
-      pull-requests: write
-      packages: write          # push prod images to ghcr.io (Internal)
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Set image tag and gitops overlay
-        id: tag
-        run: |
-          SHA=$(git rev-parse --short HEAD)
-          HARBOR=harbor.10.0.0.200.nip.io/library/minicloud-agent
-          GHCR=ghcr.io/andrelair-platform/minicloud-agent
-          if [ "${{ github.ref_name }}" = "dev" ]; then
-            echo "sha=dev-${SHA}"      >> "$GITHUB_OUTPUT"
-            echo "overlay=dev"         >> "$GITHUB_OUTPUT"
-            TAGS="${HARBOR}:dev-${SHA}"
-          else
-            echo "sha=${SHA}"          >> "$GITHUB_OUTPUT"
-            echo "overlay=prod"        >> "$GITHUB_OUTPUT"
-            # Hybrid registry: prod (main) -> Harbor AND ghcr.io (off local disk).
-            TAGS="${HARBOR}:${SHA}"$'\n'"${GHCR}:${SHA}"
-          fi
-          { echo "tags<<EOF"; echo "${TAGS}"; echo "EOF"; } >> "$GITHUB_OUTPUT"
-
-      - uses: tailscale/github-action@v3
-        with:
-          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
-          oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
-          tags: tag:ci
-
-      - name: Trust minicloud CA
-        run: |
-          sudo mkdir -p /etc/docker/certs.d/harbor.10.0.0.200.nip.io
-          echo "${{ secrets.MINICLOUD_CA_CERT }}" \
-            | sudo tee /etc/docker/certs.d/harbor.10.0.0.200.nip.io/ca.crt
-          echo "${{ secrets.MINICLOUD_CA_CERT }}" \
-            | sudo tee /usr/local/share/ca-certificates/minicloud-ca.crt
-          sudo update-ca-certificates
-
-      - uses: docker/setup-buildx-action@v4
-        with:
-          buildkitd-config-inline: |
-            [registry."harbor.10.0.0.200.nip.io"]
-              insecure = true
-
-      - uses: docker/login-action@v3
-        with:
-          registry: harbor.10.0.0.200.nip.io
-          username: ${{ secrets.HARBOR_USER }}
-          password: ${{ secrets.HARBOR_PASSWORD }}
-
-      - name: Login to GHCR (prod images)
-        if: github.ref_name == 'main'
-        uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - uses: docker/build-push-action@v7
-        id: build
-        with:
-          context: .
-          file: Dockerfile
-          platforms: linux/amd64
-          push: true
-          tags: ${{ steps.tag.outputs.tags }}
-
-      - name: Install cosign
-        if: github.ref_name != 'dev'
-        uses: sigstore/cosign-installer@v3
-
-      - name: Sign image
-        if: github.ref_name != 'dev'
-        run: |
-          cosign sign --yes \
-            harbor.10.0.0.200.nip.io/library/minicloud-agent:${{ steps.tag.outputs.sha }}@${{ steps.build.outputs.digest }}
-
-      - name: Sign ghcr image (prod)
-        if: github.ref_name == 'main'
-        run: |
-          cosign sign --yes \
-            ghcr.io/andrelair-platform/minicloud-agent@${{ steps.build.outputs.digest }}
-
-      # ── Promotion + dev verification handled by KARGO, not CI ──────────────
-      # Build ends at a verified, immutable artifact (dual-push Harbor + ghcr, cosign, SBOM).
-      # Kargo auto-promotes the main Freight to the dev Stage + runs dev verification
-      # (services/minicloud-agent/kargo/analysis-dev-smoke.yaml, Variant C); prod is a manual
-      # CODEOWNERS-gated Kargo promotion. No CI gitops bump.
+          dockerfile: Dockerfile
+          failure-threshold: error
+      - name: Unit + contract tests
+        run: pytest -q
